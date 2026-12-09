@@ -133,6 +133,35 @@ jobs:
           print("GCC 11 inline compatibility patch applied.")
           PY
           
+          
+      - name: Fix uclamp inline error
+        working-directory: kernel
+        run: |
+          set -e
+
+          python3 - <<'PY'
+          from pathlib import Path
+
+          p = Path("kernel/sched/sched.h")
+          s = p.read_text()
+
+          old = "inline void uclamp_se_set("
+          new = "static inline void uclamp_se_set("
+
+          if old in s:
+              s = s.replace(old, new, 1)
+              p.write_text(s)
+              print("uclamp_se_set patched successfully")
+          elif new in s:
+              print("uclamp_se_set already patched")
+          else:
+              raise SystemExit(
+                  "uclamp_se_set declaration not found"
+              )
+          PY
+
+          grep -n -A5 "uclamp_se_set" kernel/sched/sched.h
+          
 
       - name: Build Kernel
         working-directory: kernel
