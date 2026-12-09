@@ -12,8 +12,8 @@ jobs:
     runs-on: ubuntu-22.04
 
     env:
-      KERNEL_REPO: https://github.com/malnarchy/Xiaomi_Kernel_OpenSource
-      KERNEL_BRANCH: ice-oss-s
+      KERNEL_REPO: https://github.com/malnarchy/android_kernel_-xiaomi-ice.git
+      KERNEL_BRANCH: main
       KERNEL_DEFCONFIG: ice_defconfig
       KSU_BRANCH: main
 
