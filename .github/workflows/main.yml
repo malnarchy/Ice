@@ -49,16 +49,29 @@ jobs:
 
           echo "ARM32 defconfig ditemukan."
 
+      
+      - name: Clone RSU-KernelSU
+        working-directory: kernel
+        run: |
+          git clone --depth=1 \
+            https://github.com/rmnscnce/rsuntk-KernelSU.git \
+            KernelSU
+
       - name: Integrate RSU-KernelSU
         working-directory: kernel
         run: |
-          curl -LSs \
-            https://raw.githubusercontent.com/rsuntk/KernelSU/main/kernel/setup.sh \
+          set -e
+
+          curl -fL \
+            https://raw.githubusercontent.com/rmnscnce/rsuntk-KernelSU/main/kernel/setup.sh \
             -o /tmp/ksu-setup.sh
 
-          bash /tmp/ksu-setup.sh "$KSU_BRANCH"
+          test -s /tmp/ksu-setup.sh
 
-          test -d KernelSU
+          bash /tmp/ksu-setup.sh main
+
+          test -L drivers/kernelsu
+          echo "RSU-KernelSU integration completed"
 
       - name: Configure Kernel
         working-directory: kernel
