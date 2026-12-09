@@ -1,0 +1,110 @@
+
+name: Build Xiaomi ARM32 Kernel - RSU-KernelSU
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+
+    env:
+      KERNEL_REPO: https://github.com/malnarchy/Xiaomi_Kernel_OpenSource
+      KERNEL_BRANCH: ice-oss-s
+      KERNEL_DEFCONFIG: ice_defconfig
+      KSU_BRANCH: main
+
+    steps:
+      - name: Install Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            git curl wget bc \
+            bison flex \
+            build-essential \
+            gcc-arm-linux-gnueabi \
+            binutils-arm-linux-gnueabi \
+            libssl-dev libelf-dev \
+            python3 python-is-python3 \
+            cpio rsync device-tree-compiler
+
+      - name: Clone Kernel Source
+        run: |
+          git clone --depth=1 \
+            -b "$KERNEL_BRANCH" \
+            "$KERNEL_REPO" kernel
+
+      - name: Check ARM32 Architecture
+        working-directory: kernel
+        run: |
+          if [ ! -f "arch/arm/configs/$KERNEL_DEFCONFIG" ]; then
+            echo "ERROR: ARM32 defconfig tidak ditemukan!"
+            echo "Defconfig yang tersedia:"
+            find arch -name "$KERNEL_DEFCONFIG"
+            exit 1
+          fi
+
+          echo "ARM32 defconfig ditemukan."
+
+      - name: Integrate RSU-KernelSU
+        working-directory: kernel
+        run: |
+          curl -LSs \
+            https://raw.githubusercontent.com/rsuntk/KernelSU/main/kernel/setup.sh \
+            -o /tmp/ksu-setup.sh
+
+          bash /tmp/ksu-setup.sh "$KSU_BRANCH"
+
+          test -d KernelSU
+
+      - name: Configure Kernel
+        working-directory: kernel
+        run: |
+          export ARCH=arm
+          export SUBARCH=arm
+          export CROSS_COMPILE=arm-linux-gnueabi-
+
+          make O=out "$KERNEL_DEFCONFIG"
+
+          bash scripts/config --file out/.config \
+            -e CONFIG_KSU \
+            -e CONFIG_KSU_MANUAL_HOOK
+
+          make O=out olddefconfig
+
+          grep -E '^CONFIG_KSU=y' out/.config
+
+      - name: Build Kernel
+        working-directory: kernel
+        run: |
+          export ARCH=arm
+          export SUBARCH=arm
+          export CROSS_COMPILE=arm-linux-gnueabi-
+
+          make -j"$(nproc --all)" \
+            O=out \
+            ARCH=arm \
+            CROSS_COMPILE=arm-linux-gnueabi- \
+            zImage
+
+      - name: Verify Build
+        working-directory: kernel
+        run: |
+          test -s out/arch/arm/boot/zImage
+          file out/arch/arm/boot/zImage
+
+          mkdir -p ../release
+          cp out/arch/arm/boot/zImage ../release/
+          cp out/.config ../release/kernel.config
+
+      - name: Upload Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Xiaomi-ARM32-RSU-KernelSU
+          path: release/*
+          if-no-files-found: error
+          retention-days: 7
+          
