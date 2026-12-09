@@ -89,6 +89,50 @@ jobs:
           make O=out olddefconfig
 
           grep -E '^CONFIG_KSU=y' out/.config
+          
+
+      - name: Fix GCC 11 blk-crypto inline error
+        working-directory: kernel
+        run: |
+          set -e
+
+          python3 - <<'PY'
+          from pathlib import Path
+
+          replacements = {
+              "block/blk-crypto.c": (
+                  "inline void blk_crypto_flock(",
+                  "void blk_crypto_flock("
+              ),
+              "block/keyslot-manager.c": (
+                  "inline void ksm_flock(",
+                  "void ksm_flock("
+              ),
+              "include/linux/blk-crypto.h": (
+                  "inline void blk_crypto_flock(",
+                  "void blk_crypto_flock("
+              ),
+              "include/linux/keyslot-manager.h": (
+                  "inline void ksm_flock(",
+                  "void ksm_flock("
+              ),
+          }
+
+          for filename, (old, new) in replacements.items():
+              path = Path(filename)
+              content = path.read_text()
+
+              if old not in content:
+                  raise SystemExit(
+                      f"Expected declaration not found: {filename}"
+                  )
+
+              path.write_text(content.replace(old, new, 1))
+              print(f"Patched: {filename}")
+
+          print("GCC 11 inline compatibility patch applied.")
+          PY
+          
 
       - name: Build Kernel
         working-directory: kernel
