@@ -1,5 +1,5 @@
 
-name: Build Xiaomi ARM32 Kernel - RSU-KernelSU
+name: Build Xiaomi Ice ARM64 - RSU KernelSU
 
 on:
   workflow_dispatch:
@@ -10,26 +10,37 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-22.04
+    timeout-minutes: 180
 
     env:
       KERNEL_REPO: https://github.com/malnarchy/android_kernel_-xiaomi-ice.git
       KERNEL_BRANCH: main
-      KERNEL_DEFCONFIG: ice_defconfig
+      KERNEL_DEFCONFIG: k61v1_64_bsp_defconfig
+
+      CLANG_BRANCH: master-kernel-build-2022
+      CLANG_VERSION: r450784e
+
       KSU_BRANCH: main
 
     steps:
       - name: Install Dependencies
         run: |
           sudo apt-get update
+
           sudo apt-get install -y \
-            git curl wget bc \
-            bison flex \
+            git curl wget \
+            bc bison flex \
             build-essential \
+            gcc-aarch64-linux-gnu \
             gcc-arm-linux-gnueabi \
+            binutils-aarch64-linux-gnu \
             binutils-arm-linux-gnueabi \
             libssl-dev libelf-dev \
+            libncurses-dev \
             python3 python-is-python3 \
-            cpio rsync device-tree-compiler
+            cpio rsync \
+            device-tree-compiler \
+            lz4 zip unzip
 
       - name: Clone Kernel Source
         run: |
@@ -37,25 +48,31 @@ jobs:
             -b "$KERNEL_BRANCH" \
             "$KERNEL_REPO" kernel
 
-      - name: Check ARM32 Architecture
-        working-directory: kernel
-        run: |
-          if [ ! -f "arch/arm/configs/$KERNEL_DEFCONFIG" ]; then
-            echo "ERROR: ARM32 defconfig tidak ditemukan!"
-            echo "Defconfig yang tersedia:"
-            find arch -name "$KERNEL_DEFCONFIG"
-            exit 1
-          fi
+          cd kernel
 
-          echo "ARM32 defconfig ditemukan."
+          echo "Commit:"
+          git rev-parse HEAD
 
-      
-      - name: Clone RSU-KernelSU
-        working-directory: kernel
+          echo "Kernel version:"
+          head -5 Makefile
+
+          test -f arch/arm64/configs/$KERNEL_DEFCONFIG
+
+      - name: Setup Clang
         run: |
-          git clone --depth=1 \
-            https://github.com/rmnscnce/rsuntk-KernelSU.git \
-            KernelSU
+          mkdir -p "$GITHUB_WORKSPACE/clang"
+
+          curl -fL \
+            "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/${CLANG_BRANCH}/clang-${CLANG_VERSION}.tar.gz" \
+            -o /tmp/clang.tar.gz
+
+          tar -xzf /tmp/clang.tar.gz \
+            -C "$GITHUB_WORKSPACE/clang"
+
+          echo "$GITHUB_WORKSPACE/clang/bin" >> "$GITHUB_PATH"
+
+          clang --version
+          ld.lld --version
 
       - name: Integrate RSU-KernelSU
         working-directory: kernel
@@ -63,134 +80,132 @@ jobs:
           set -e
 
           curl -fL \
-            https://raw.githubusercontent.com/rmnscnce/rsuntk-KernelSU/main/kernel/setup.sh \
+            https://raw.githubusercontent.com/rsuntk/KernelSU/main/kernel/setup.sh \
             -o /tmp/ksu-setup.sh
 
           test -s /tmp/ksu-setup.sh
 
-          bash /tmp/ksu-setup.sh main
+          bash /tmp/ksu-setup.sh "$KSU_BRANCH"
 
-          test -L drivers/kernelsu
-          echo "RSU-KernelSU integration completed"
+          echo "KernelSU integration:"
+          ls -la KernelSU
 
       - name: Configure Kernel
         working-directory: kernel
         run: |
-          export ARCH=arm
-          export SUBARCH=arm
-          export CROSS_COMPILE=arm-linux-gnueabi-
+          set -e
+
+          export ARCH=arm64
+          export SUBARCH=arm64
+
+          export CC=clang
+          export LD=ld.lld
+          export CLANG_TRIPLE=aarch64-linux-gnu-
+
+          export CROSS_COMPILE=aarch64-linux-gnu-
+          export CROSS_COMPILE_ARM32=arm-linux-gnueabi-
 
           make O=out "$KERNEL_DEFCONFIG"
 
           bash scripts/config --file out/.config \
-            -e CONFIG_KSU \
-            -e CONFIG_KSU_MANUAL_HOOK
+            --enable CONFIG_COMPAT \
+            --enable CONFIG_KSU \
+            --enable CONFIG_KSU_MANUAL_HOOK \
+            --disable CONFIG_KSU_64BIT \
+            --disable CONFIG_KPROBES
 
           make O=out olddefconfig
 
-          grep -E '^CONFIG_KSU=y' out/.config
-          
+          echo "=== Architecture ==="
+          grep -E '^CONFIG_(ARM64|COMPAT)=' out/.config
 
-      - name: Fix GCC 11 blk-crypto inline error
+          echo "=== KernelSU ==="
+          grep -E '^CONFIG_KSU' out/.config
+
+          grep -q '^CONFIG_COMPAT=y' out/.config
+          grep -q '^CONFIG_KSU=y' out/.config
+          grep -q '^CONFIG_KSU_MANUAL_HOOK=y' out/.config
+
+      - name: Diagnose Vendor Symbols
         working-directory: kernel
         run: |
-          set -e
+          mkdir -p ../diagnostics
 
-          python3 - <<'PY'
-          from pathlib import Path
+          for symbol in \
+            tp_proximity \
+            nvt_set_proximity_switch \
+            cts_set_proximity_switch \
+            fts_set_proximity_switch \
+            nvt_ts_esd_resume \
+            get_boot_mode
+          do
+            echo "===== $symbol =====" \
+              >> ../diagnostics/vendor-symbols.txt
 
-          replacements = {
-              "block/blk-crypto.c": (
-                  "inline void blk_crypto_flock(",
-                  "void blk_crypto_flock("
-              ),
-              "block/keyslot-manager.c": (
-                  "inline void ksm_flock(",
-                  "void ksm_flock("
-              ),
-              "include/linux/blk-crypto.h": (
-                  "inline void blk_crypto_flock(",
-                  "void blk_crypto_flock("
-              ),
-              "include/linux/keyslot-manager.h": (
-                  "inline void ksm_flock(",
-                  "void ksm_flock("
-              ),
-          }
+            git grep -n -w "$symbol" \
+              -- '*.c' '*.h' \
+              >> ../diagnostics/vendor-symbols.txt || true
+          done
 
-          for filename, (old, new) in replacements.items():
-              path = Path(filename)
-              content = path.read_text()
-
-              if old not in content:
-                  raise SystemExit(
-                      f"Expected declaration not found: {filename}"
-                  )
-
-              path.write_text(content.replace(old, new, 1))
-              print(f"Patched: {filename}")
-
-          print("GCC 11 inline compatibility patch applied.")
-          PY
-          
-          
-      - name: Fix uclamp inline error
-        working-directory: kernel
-        run: |
-          set -e
-
-          python3 - <<'PY'
-          from pathlib import Path
-
-          p = Path("kernel/sched/sched.h")
-          s = p.read_text()
-
-          old = "inline void uclamp_se_set("
-          new = "static inline void uclamp_se_set("
-
-          if old in s:
-              s = s.replace(old, new, 1)
-              p.write_text(s)
-              print("uclamp_se_set patched successfully")
-          elif new in s:
-              print("uclamp_se_set already patched")
-          else:
-              raise SystemExit(
-                  "uclamp_se_set declaration not found"
-              )
-          PY
-
-          grep -n -A5 "uclamp_se_set" kernel/sched/sched.h
-          
+          cat ../diagnostics/vendor-symbols.txt
 
       - name: Build Kernel
         working-directory: kernel
         run: |
-          export ARCH=arm
-          export SUBARCH=arm
-          export CROSS_COMPILE=arm-linux-gnueabi-
+          set -o pipefail
 
-          make -j"$(nproc --all)" \
+          export ARCH=arm64
+          export SUBARCH=arm64
+
+          export CC=clang
+          export LD=ld.lld
+
+          export AR=llvm-ar
+          export NM=llvm-nm
+          export OBJCOPY=llvm-objcopy
+          export OBJDUMP=llvm-objdump
+          export STRIP=llvm-strip
+
+          export CLANG_TRIPLE=aarch64-linux-gnu-
+          export CROSS_COMPILE=aarch64-linux-gnu-
+          export CROSS_COMPILE_ARM32=arm-linux-gnueabi-
+
+          make -j2 \
             O=out \
-            ARCH=arm \
-            CROSS_COMPILE=arm-linux-gnueabi- \
-            zImage
+            ARCH=arm64 \
+            CC=clang \
+            LD=ld.lld \
+            CROSS_COMPILE="$CROSS_COMPILE" \
+            CROSS_COMPILE_ARM32="$CROSS_COMPILE_ARM32" \
+            CLANG_TRIPLE="$CLANG_TRIPLE" \
+            Image.gz-dtb 2>&1 | tee ../build.log
 
-      - name: Verify Build
+      - name: Verify Kernel
         working-directory: kernel
         run: |
-          test -s out/arch/arm/boot/zImage
-          file out/arch/arm/boot/zImage
+          set -e
+
+          test -s out/arch/arm64/boot/Image.gz-dtb
+
+          file out/arch/arm64/boot/Image.gz-dtb
 
           mkdir -p ../release
-          cp out/arch/arm/boot/zImage ../release/
-          cp out/.config ../release/kernel.config
 
-      - name: Upload Artifact
+          cp out/arch/arm64/boot/Image.gz-dtb \
+            ../release/
+
+          cp out/.config \
+            ../release/kernel.config
+
+      - name: Upload Build Results
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: Xiaomi-ARM32-RSU-KernelSU
-          path: release/*
-          if-no-files-found: error
+          name: Xiaomi-Ice-ARM64-RSU-KernelSU
+          path: |
+            release/*
+            build.log
+            diagnostics/*
+          if-no-files-found: warn
           retention-days: 7
           
